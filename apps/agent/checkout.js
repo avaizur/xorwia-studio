@@ -2,7 +2,10 @@ const crypto = require('crypto');
 const axios = require('axios');
 const {
     extractProvidedSecret,
-    validateExternalUserId
+    validateExternalUserId,
+    getEntitlementRecord,
+    isProtectedEntitlementRecord,
+    isRecordEntitled
 } = require('./entitlements');
 
 const HAYDER_PRODUCT = 'HAYDER_PRO';
@@ -37,6 +40,15 @@ function clearCognitoJwksCache() {
 
 function normalizeEmail(value) {
     return String(value || '').trim().toLowerCase();
+}
+
+/**
+ * Validates and normalizes a Stripe Customer ID (`cus_...`).
+ */
+function extractStripeCustomerId(value) {
+    if (typeof value !== 'string') return null;
+    const trimmed = value.trim();
+    return /^cus_[a-zA-Z0-9_]+$/.test(trimmed) ? trimmed : null;
 }
 
 /**
@@ -624,6 +636,45 @@ function validateAndBuildReturnUrls({ req, successUrl, cancelUrl, product }) {
 }
 
 /**
+ * Validates and builds a safe return_url for Stripe Billing Portal sessions.
+ */
+function validateAndBuildPortalReturnUrl({ req, returnUrl }) {
+    const protocol = req.protocol || 'https';
+    const host = req.get('host');
+    if (!host || /[\x00-\x20\x7f\\/@]/.test(host)) {
+        return {
+            valid: false,
+            status: 400,
+            error: 'Invalid request host'
+        };
+    }
+
+    const baseOrigin = `${protocol}://${host}`;
+    const allowedOrigins = getAllowedReturnOrigins(baseOrigin);
+    const defaultReturn = process.env.HAYDER_PORTAL_RETURN_URL || '/hayder/voice';
+
+    const resolvedReturn = resolveSafeReturnUrl(
+        returnUrl,
+        defaultReturn,
+        baseOrigin,
+        allowedOrigins
+    );
+
+    if (!resolvedReturn) {
+        return {
+            valid: false,
+            status: 400,
+            error: 'Invalid return URL'
+        };
+    }
+
+    return {
+        valid: true,
+        returnUrl: resolvedReturn
+    };
+}
+
+/**
  * Creates Express route handler for POST /api/create-checkout-session.
  * Supports:
  * - HAYDER_PRO monthly/annual subscriptions (subscription mode, verified Cognito identity, configurable Price IDs)
@@ -672,7 +723,23 @@ function createCheckoutSessionHandler(defaultStripeClient) {
                     });
                 }
 
-                // 2. Billing interval validation (monthly | annual)
+                // 2. Protect permanent complimentary founder/admin/lifetime HAYDER_PRO accounts
+                // from starting paid Stripe checkout (fails closed if entitlement lookup errors).
+                const existingEntitlement = await getEntitlementRecord(
+                    auth.external_user_id,
+                    HAYDER_PRODUCT
+                );
+                if (
+                    isRecordEntitled(existingEntitlement) &&
+                    isProtectedEntitlementRecord(existingEntitlement)
+                ) {
+                    return res.status(409).json({
+                        error: 'Account already has permanent complimentary HAYDER_PRO access; paid checkout is not required',
+                        code: 'FOUNDER_ENTITLEMENT_PROTECTED'
+                    });
+                }
+
+                // 3. Billing interval validation (monthly | annual)
                 const billingInterval = extractBillingInterval(body);
                 if (!billingInterval) {
                     return res.status(400).json({
@@ -680,7 +747,7 @@ function createCheckoutSessionHandler(defaultStripeClient) {
                     });
                 }
 
-                // 3. Resolve configurable server-side Stripe Price ID
+                // 4. Resolve configurable server-side Stripe Price ID
                 const priceId = getHayderStripePriceId(billingInterval);
                 if (!priceId) {
                     return res.status(500).json({
@@ -688,7 +755,7 @@ function createCheckoutSessionHandler(defaultStripeClient) {
                     });
                 }
 
-                // 4. Validate and build safe return URLs
+                // 5. Validate and build safe return URLs
                 const returnUrls = validateAndBuildReturnUrls({
                     req,
                     successUrl: rawSuccessUrl,
@@ -702,7 +769,7 @@ function createCheckoutSessionHandler(defaultStripeClient) {
                     });
                 }
 
-                // 5. Build subscription mode Checkout Session payload using verified Cognito identity
+                // 6. Build subscription mode Checkout Session payload using verified Cognito identity
                 const sessionPayload = {
                     payment_method_types: ['card'],
                     line_items: [
@@ -729,7 +796,15 @@ function createCheckoutSessionHandler(defaultStripeClient) {
                     }
                 };
 
-                if (auth.email) {
+                // Reuse existing Stripe Customer when present on a non-protected entitlement
+                // so billing history and Billing Portal access remain unified.
+                const existingCustomerId = !isProtectedEntitlementRecord(existingEntitlement)
+                    ? extractStripeCustomerId(existingEntitlement?.stripe_customer_id)
+                    : null;
+
+                if (existingCustomerId) {
+                    sessionPayload.customer = existingCustomerId;
+                } else if (auth.email) {
                     sessionPayload.customer_email = auth.email;
                 }
 
@@ -848,15 +923,136 @@ function createCheckoutSessionHandler(defaultStripeClient) {
     };
 }
 
+/**
+ * Creates Express route handler for POST /api/billing/portal.
+ * Authenticates the caller via Cognito RS256 JWT, resolves the caller's own
+ * Stripe Customer ID exclusively from xorwia_entitlements (never from request
+ * input or email lookups), blocks protected founder/complimentary accounts,
+ * validates return_url, and creates a Stripe Billing Portal session.
+ */
+function createBillingPortalSessionHandler(defaultStripeClient) {
+    return async function handleCreateBillingPortalSession(req, res) {
+        try {
+            const body =
+                req.body && typeof req.body === 'object' && !Array.isArray(req.body)
+                    ? req.body
+                    : {};
+
+            const rawProduct = body.product;
+            const hasExplicitProduct =
+                rawProduct !== undefined &&
+                rawProduct !== null &&
+                String(rawProduct).trim() !== '';
+
+            const product = hasExplicitProduct
+                ? String(rawProduct).trim().toUpperCase()
+                : HAYDER_PRODUCT;
+
+            if (product !== HAYDER_PRODUCT) {
+                return res.status(400).json({
+                    error: 'Unsupported product'
+                });
+            }
+
+            // 1. Cryptographic Cognito identity verification (never trust browser-supplied customer/user IDs)
+            const auth = await verifyCognitoIdentity(req);
+            if (!auth.valid) {
+                return res.status(auth.status).json({
+                    error: auth.error
+                });
+            }
+
+            const stripeClient = getStripeClient(defaultStripeClient);
+            if (!stripeClient || !stripeClient.billingPortal?.sessions?.create) {
+                return res.status(500).json({
+                    error: 'Unable to create billing portal session'
+                });
+            }
+
+            // 2. Validate return URL before any Stripe API call
+            const rawReturnUrl =
+                body.returnUrl !== undefined ? body.returnUrl : body.return_url;
+            const portalReturn = validateAndBuildPortalReturnUrl({
+                req,
+                returnUrl: rawReturnUrl
+            });
+            if (!portalReturn.valid) {
+                return res.status(portalReturn.status).json({
+                    error: portalReturn.error
+                });
+            }
+
+            // 3. Look up caller's own entitlement record keyed strictly by verified external_user_id
+            const record = await getEntitlementRecord(auth.external_user_id, HAYDER_PRODUCT);
+
+            if (isProtectedEntitlementRecord(record)) {
+                return res.status(409).json({
+                    error: 'Complimentary founder HAYDER_PRO accounts do not use paid Stripe billing',
+                    code: 'FOUNDER_ENTITLEMENT_PROTECTED'
+                });
+            }
+
+            // Defense-in-depth ownership verification
+            if (
+                !record ||
+                (record.external_user_id && record.external_user_id !== auth.external_user_id)
+            ) {
+                return res.status(404).json({
+                    error: 'No Stripe billing customer found for this account',
+                    code: 'BILLING_CUSTOMER_NOT_FOUND'
+                });
+            }
+
+            const customerId = extractStripeCustomerId(record.stripe_customer_id);
+            if (!customerId) {
+                return res.status(404).json({
+                    error: 'No Stripe billing customer found for this account',
+                    code: 'BILLING_CUSTOMER_NOT_FOUND'
+                });
+            }
+
+            // 4. Create Stripe Billing Portal session reusing the customer's existing Stripe Customer
+            const portalPayload = {
+                customer: customerId,
+                return_url: portalReturn.returnUrl
+            };
+
+            const portalConfigId = String(
+                process.env.STRIPE_BILLING_PORTAL_CONFIGURATION_ID || ''
+            ).trim();
+            if (/^bpc_[a-zA-Z0-9_]+$/.test(portalConfigId)) {
+                portalPayload.configuration = portalConfigId;
+            }
+
+            const session =
+                await stripeClient.billingPortal.sessions.create(portalPayload);
+
+            return res.status(200).json({
+                id: session.id,
+                url: session.url
+            });
+        } catch (err) {
+            console.error('[STRIPE PORTAL] ❌ Session creation error');
+
+            return res.status(500).json({
+                error: 'Unable to create billing portal session'
+            });
+        }
+    };
+}
+
 module.exports = {
     HAYDER_PRODUCT,
     normalizeBillingInterval,
     extractBillingInterval,
+    extractStripeCustomerId,
     getHayderStripePriceId,
     verifyCognitoIdentity,
     validateAndBuildReturnUrls,
+    validateAndBuildPortalReturnUrl,
     resolveSafeReturnUrl,
     createCheckoutSessionHandler,
+    createBillingPortalSessionHandler,
     setStripeClient,
     getStripeClient,
     setCognitoJwks,

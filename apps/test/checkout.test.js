@@ -25,12 +25,14 @@ process.env.STRIPE_PRICE_HAYDER_PRO_ANNUAL = TEST_ANNUAL_PRICE_ID;
 const {
     app,
     setStripeClient,
+    setEntitlementsDynamoDbClient,
     setCognitoJwks,
     clearCognitoJwksCache
 } = require('../server');
 const {
     normalizeBillingInterval,
     extractBillingInterval,
+    extractStripeCustomerId,
     getHayderStripePriceId,
     resolveSafeReturnUrl
 } = require('../agent/checkout');
@@ -43,9 +45,13 @@ let validKeyPair;
 let wrongKeyPair;
 let validPublicJwk;
 
-// Captured Stripe session creation calls
+// Captured Stripe session & Billing Portal calls + hermetic entitlement store
 let createdStripeSessions = [];
+let createdPortalSessions = [];
 let stripeShouldThrow = null;
+let portalShouldThrow = null;
+let entitlementStore = new Map();
+let entitlementLookupShouldThrow = null;
 
 function signTestJwt(payload, options = {}) {
     const privateKey = options.privateKey || validKeyPair.privateKey;
@@ -99,6 +105,18 @@ before(async () => {
 
     setCognitoJwks({ keys: [validPublicJwk] });
 
+    setEntitlementsDynamoDbClient({
+        send: async (command) => {
+            if (entitlementLookupShouldThrow) {
+                throw entitlementLookupShouldThrow;
+            }
+            const key = command?.input?.Key;
+            const compositeKey = `${key?.external_user_id || ''}#${key?.product || ''}`;
+            const item = entitlementStore.get(compositeKey) || null;
+            return item ? { Item: { ...item } } : {};
+        }
+    });
+
     setStripeClient({
         checkout: {
             sessions: {
@@ -110,6 +128,20 @@ before(async () => {
                     return {
                         id: `cs_test_${createdStripeSessions.length}`,
                         url: `https://checkout.stripe.com/c/pay/cs_test_${createdStripeSessions.length}`
+                    };
+                }
+            }
+        },
+        billingPortal: {
+            sessions: {
+                create: async (payload) => {
+                    if (portalShouldThrow) {
+                        throw portalShouldThrow;
+                    }
+                    createdPortalSessions.push(payload);
+                    return {
+                        id: `bps_test_${createdPortalSessions.length}`,
+                        url: `https://billing.stripe.com/p/session/test_${createdPortalSessions.length}`
                     };
                 }
             }
@@ -128,6 +160,7 @@ before(async () => {
 
 after(async () => {
     setStripeClient(null);
+    setEntitlementsDynamoDbClient(null);
     setCognitoJwks(null);
     clearCognitoJwksCache();
     if (server) {
@@ -137,13 +170,19 @@ after(async () => {
 
 beforeEach(() => {
     createdStripeSessions = [];
+    createdPortalSessions = [];
     stripeShouldThrow = null;
+    portalShouldThrow = null;
+    entitlementStore = new Map();
+    entitlementLookupShouldThrow = null;
     process.env.HAYDER_COGNITO_USER_POOL_ID = TEST_USER_POOL_ID;
     process.env.HAYDER_COGNITO_REGION = TEST_COGNITO_REGION;
     process.env.HAYDER_COGNITO_CLIENT_ID = TEST_COGNITO_CLIENT_ID;
     process.env.STRIPE_PRICE_HAYDER_PRO_MONTHLY = TEST_MONTHLY_PRICE_ID;
     process.env.STRIPE_PRICE_HAYDER_PRO_ANNUAL = TEST_ANNUAL_PRICE_ID;
     delete process.env.HAYDER_ALLOWED_RETURN_ORIGINS;
+    delete process.env.STRIPE_BILLING_PORTAL_CONFIGURATION_ID;
+    delete process.env.HAYDER_PORTAL_RETURN_URL;
     setCognitoJwks({ keys: [validPublicJwk] });
 });
 
@@ -631,5 +670,255 @@ describe('POST /api/create-checkout-session: Preserved Lectura & CapCut Payments
         assert.equal(res.status, 400);
         assert.equal(res.body.error, 'Invalid product price');
         assert.equal(createdStripeSessions.length, 0);
+    });
+});
+
+describe('Founder Permanent-Free HAYDER_PRO Protection & Customer Reuse on Checkout', () => {
+    it('blocks founder permanent free HAYDER_PRO account from starting paid checkout (409)', async () => {
+        const founderSub = '169212c4-b0c1-705f-0d61-0314d94dc041';
+        entitlementStore.set(`hayder:${founderSub}#HAYDER_PRO`, {
+            external_user_id: `hayder:${founderSub}`,
+            product: 'HAYDER_PRO',
+            status: 'active',
+            source: 'founder',
+            created_at: '2026-09-10T10:27:52Z',
+            updated_at: '2026-09-10T10:27:52Z'
+        });
+
+        const token = signTestJwt(buildValidCognitoClaims({ sub: founderSub }));
+        const res = await request('/api/create-checkout-session', {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${token}` },
+            body: {
+                product: 'HAYDER_PRO',
+                billingInterval: 'monthly'
+            }
+        });
+
+        assert.equal(res.status, 409);
+        assert.equal(res.body.code, 'FOUNDER_ENTITLEMENT_PROTECTED');
+        assert.equal(createdStripeSessions.length, 0);
+    });
+
+    it('blocks admin/lifetime complimentary HAYDER_PRO account from starting paid checkout (409)', async () => {
+        const adminSub = 'admin-sub-001';
+        entitlementStore.set(`hayder:${adminSub}#HAYDER_PRO`, {
+            external_user_id: `hayder:${adminSub}`,
+            product: 'HAYDER_PRO',
+            status: 'active',
+            source: 'admin',
+            lifetime: true
+        });
+
+        const token = signTestJwt(buildValidCognitoClaims({ sub: adminSub }));
+        const res = await request('/api/create-checkout-session', {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${token}` },
+            body: {
+                product: 'HAYDER_PRO',
+                billingInterval: 'annual'
+            }
+        });
+
+        assert.equal(res.status, 409);
+        assert.equal(res.body.code, 'FOUNDER_ENTITLEMENT_PROTECTED');
+        assert.equal(createdStripeSessions.length, 0);
+    });
+
+    it('fails closed (500) if DynamoDB entitlement lookup fails during HAYDER_PRO checkout', async () => {
+        entitlementLookupShouldThrow = new Error('DynamoDB unavailable');
+        const token = signTestJwt(buildValidCognitoClaims());
+
+        const res = await request('/api/create-checkout-session', {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${token}` },
+            body: {
+                product: 'HAYDER_PRO',
+                billingInterval: 'monthly'
+            }
+        });
+
+        assert.equal(res.status, 500);
+        assert.equal(createdStripeSessions.length, 0);
+    });
+
+    it('reuses existing stripe_customer_id for returning paid user instead of creating duplicate customer', async () => {
+        const returningSub = 'returning-paid-sub-42';
+        entitlementStore.set(`hayder:${returningSub}#HAYDER_PRO`, {
+            external_user_id: `hayder:${returningSub}`,
+            product: 'HAYDER_PRO',
+            status: 'inactive',
+            source: 'paid',
+            stripe_customer_id: 'cus_existing_paid_42'
+        });
+
+        const token = signTestJwt(buildValidCognitoClaims({ sub: returningSub }));
+        const res = await request('/api/create-checkout-session', {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${token}` },
+            body: {
+                product: 'HAYDER_PRO',
+                billingInterval: 'monthly'
+            }
+        });
+
+        assert.equal(res.status, 200);
+        assert.equal(createdStripeSessions.length, 1);
+        assert.equal(createdStripeSessions[0].customer, 'cus_existing_paid_42');
+        assert.equal(createdStripeSessions[0].customer_email, undefined);
+    });
+});
+
+describe('POST /api/billing/portal — Authenticated Ownership & Security', () => {
+    it('creates Billing Portal session strictly for authenticated customer own stripe_customer_id', async () => {
+        const sub = 'paid-customer-sub-1';
+        entitlementStore.set(`hayder:${sub}#HAYDER_PRO`, {
+            external_user_id: `hayder:${sub}`,
+            product: 'HAYDER_PRO',
+            status: 'active',
+            source: 'paid',
+            stripe_customer_id: 'cus_owner_111'
+        });
+        // Another user's customer in the same table
+        entitlementStore.set('hayder:other-user-sub-2#HAYDER_PRO', {
+            external_user_id: 'hayder:other-user-sub-2',
+            product: 'HAYDER_PRO',
+            status: 'active',
+            source: 'paid',
+            stripe_customer_id: 'cus_victim_999'
+        });
+
+        process.env.STRIPE_BILLING_PORTAL_CONFIGURATION_ID = 'bpc_hayder_live_1';
+        const token = signTestJwt(buildValidCognitoClaims({ sub }));
+
+        // Attempt to spoof another customer's ID and user ID in body
+        const res = await request('/api/billing/portal', {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${token}` },
+            body: {
+                product: 'HAYDER_PRO',
+                customer: 'cus_victim_999',
+                customer_id: 'cus_victim_999',
+                stripe_customer_id: 'cus_victim_999',
+                external_user_id: 'hayder:other-user-sub-2',
+                returnUrl: '/hayder/voice'
+            }
+        });
+
+        assert.equal(res.status, 200);
+        assert.equal(res.body.id, 'bps_test_1');
+        assert.equal(res.body.url, 'https://billing.stripe.com/p/session/test_1');
+        assert.equal(createdPortalSessions.length, 1);
+        assert.equal(createdPortalSessions[0].customer, 'cus_owner_111');
+        assert.equal(createdPortalSessions[0].configuration, 'bpc_hayder_live_1');
+        assert.ok(createdPortalSessions[0].return_url.endsWith('/hayder/voice'));
+    });
+
+    it('allows past_due and cancelled paid customers to open their own Billing Portal', async () => {
+        for (const status of ['past_due', 'inactive']) {
+            const sub = `sub-${status}`;
+            entitlementStore.set(`hayder:${sub}#HAYDER_PRO`, {
+                external_user_id: `hayder:${sub}`,
+                product: 'HAYDER_PRO',
+                status,
+                source: 'paid',
+                stripe_customer_id: `cus_${status}_123`
+            });
+
+            const token = signTestJwt(buildValidCognitoClaims({ sub }));
+            const res = await request('/api/billing/portal', {
+                method: 'POST',
+                headers: { Authorization: `Bearer ${token}` },
+                body: { product: 'HAYDER_PRO' }
+            });
+
+            assert.equal(res.status, 200);
+            assert.equal(
+                createdPortalSessions[createdPortalSessions.length - 1].customer,
+                `cus_${status}_123`
+            );
+        }
+    });
+
+    it('rejects unauthenticated and forged JWT portal requests with 401', async () => {
+        const missingRes = await request('/api/billing/portal', {
+            method: 'POST',
+            body: { product: 'HAYDER_PRO', customer_id: 'cus_victim_999' }
+        });
+        assert.equal(missingRes.status, 401);
+
+        const forgedToken = signTestJwt(buildValidCognitoClaims(), {
+            privateKey: wrongKeyPair.privateKey
+        });
+        const forgedRes = await request('/api/billing/portal', {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${forgedToken}` },
+            body: { product: 'HAYDER_PRO' }
+        });
+        assert.equal(forgedRes.status, 401);
+        assert.equal(createdPortalSessions.length, 0);
+    });
+
+    it('rejects founder permanent free account from Billing Portal with 409', async () => {
+        const founderSub = '169212c4-b0c1-705f-0d61-0314d94dc041';
+        entitlementStore.set(`hayder:${founderSub}#HAYDER_PRO`, {
+            external_user_id: `hayder:${founderSub}`,
+            product: 'HAYDER_PRO',
+            status: 'active',
+            source: 'founder'
+        });
+
+        const token = signTestJwt(buildValidCognitoClaims({ sub: founderSub }));
+        const res = await request('/api/billing/portal', {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${token}` },
+            body: { product: 'HAYDER_PRO' }
+        });
+
+        assert.equal(res.status, 409);
+        assert.equal(res.body.code, 'FOUNDER_ENTITLEMENT_PROTECTED');
+        assert.equal(createdPortalSessions.length, 0);
+    });
+
+    it('returns 404 when authenticated user has no Stripe customer record', async () => {
+        const token = signTestJwt(buildValidCognitoClaims({ sub: 'user-without-stripe' }));
+        const res = await request('/api/billing/portal', {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${token}` },
+            body: { product: 'HAYDER_PRO', customer_id: 'cus_spoofed_123' }
+        });
+
+        assert.equal(res.status, 404);
+        assert.equal(res.body.code, 'BILLING_CUSTOMER_NOT_FOUND');
+        assert.equal(createdPortalSessions.length, 0);
+    });
+
+    it('rejects open-redirect portal return URLs with 400', async () => {
+        const sub = 'paid-customer-sub-open-redir';
+        entitlementStore.set(`hayder:${sub}#HAYDER_PRO`, {
+            external_user_id: `hayder:${sub}`,
+            product: 'HAYDER_PRO',
+            status: 'active',
+            source: 'paid',
+            stripe_customer_id: 'cus_safe_123'
+        });
+
+        const token = signTestJwt(buildValidCognitoClaims({ sub }));
+        for (const badUrl of ['https://evil.example.com/phish', '//evil.com', 'javascript:alert(1)']) {
+            const res = await request('/api/billing/portal', {
+                method: 'POST',
+                headers: { Authorization: `Bearer ${token}` },
+                body: { product: 'HAYDER_PRO', returnUrl: badUrl }
+            });
+            assert.equal(res.status, 400);
+        }
+        assert.equal(createdPortalSessions.length, 0);
+    });
+
+    it('validates stripe customer ID format helper strictly', () => {
+        assert.equal(extractStripeCustomerId('cus_AbC123_xyz'), 'cus_AbC123_xyz');
+        assert.equal(extractStripeCustomerId('sub_123'), null);
+        assert.equal(extractStripeCustomerId('cus_bad/path'), null);
+        assert.equal(extractStripeCustomerId(''), null);
     });
 });

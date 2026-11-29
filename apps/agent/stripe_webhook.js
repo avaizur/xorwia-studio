@@ -2,6 +2,7 @@ const { GetCommand, UpdateCommand } = require('@aws-sdk/lib-dynamodb');
 const {
     ENTITLEMENTS_TABLE_NAME,
     validateExternalUserId,
+    isProtectedEntitlementRecord,
     getDynamoDbClient
 } = require('./entitlements');
 const { HAYDER_PRODUCT, normalizeBillingInterval } = require('./checkout');
@@ -168,21 +169,6 @@ function computeEventOrder(eventCreated, eventType, options = {}) {
     }
 
     return eventCreated * 100 + rank;
-}
-
-/**
- * Checks whether an entitlement record is a protected founder/admin/lifetime record.
- */
-function isProtectedEntitlementRecord(record) {
-    if (!record || typeof record !== 'object') return false;
-    const normalizedSource =
-        typeof record.source === 'string' ? record.source.trim().toLowerCase() : '';
-    return (
-        normalizedSource === 'founder' ||
-        normalizedSource === 'admin' ||
-        record.lifetime === true ||
-        (Boolean(normalizedSource) && normalizedSource !== 'paid')
-    );
 }
 
 /**

@@ -115,6 +115,22 @@ function validateProduct(product) {
 }
 
 /**
+ * Checks whether an entitlement record is a protected founder/admin/lifetime record
+ * that must never be overwritten by paid Stripe flows or billed via Stripe Checkout.
+ */
+function isProtectedEntitlementRecord(record) {
+    if (!record || typeof record !== 'object') return false;
+    const normalizedSource =
+        typeof record.source === 'string' ? record.source.trim().toLowerCase() : '';
+    return (
+        normalizedSource === 'founder' ||
+        normalizedSource === 'admin' ||
+        record.lifetime === true ||
+        (Boolean(normalizedSource) && normalizedSource !== 'paid')
+    );
+}
+
+/**
  * Checks whether an entitlement record represents an active grant.
  * Hayder receives only the final entitled result.
  * Founder/admin complimentary access is stored with source 'founder'|'admin' and status 'active'.
@@ -268,6 +284,7 @@ module.exports = {
     validateServiceAuth,
     validateExternalUserId,
     validateProduct,
+    isProtectedEntitlementRecord,
     isRecordEntitled,
     getEntitlementRecord,
     putEntitlementRecord,

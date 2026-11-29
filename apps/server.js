@@ -24,6 +24,7 @@ const {
 } = require('./agent/entitlements');
 const {
   createCheckoutSessionHandler,
+  createBillingPortalSessionHandler,
   setStripeClient,
   setCognitoJwks,
   setCognitoJwksFetcher,
@@ -527,6 +528,12 @@ app.post('/api/upload-cookies', upload.single('cookies'), (req, res) => {
 app.post('/api/create-checkout-session', createCheckoutSessionHandler(stripe));
 
 /**
+ * Stripe Customer Billing Portal Session Creation
+ * Authenticates via Cognito JWT and opens the caller's own Stripe Customer portal.
+ */
+app.post('/api/billing/portal', createBillingPortalSessionHandler(stripe));
+
+/**
  * Validate PayPal payment and save paid access in DynamoDB
  */
 app.post('/api/verify-payment', async (req, res) => {
@@ -755,6 +762,7 @@ module.exports = {
     getAccessRecord,
     getEntitlementRecord,
     putEntitlementRecord,
+    setEntitlementsDynamoDbClient,
     setStripeClient,
     setWebhookStripeClient,
     setCognitoJwks,
