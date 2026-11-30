@@ -6,14 +6,68 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>XORWIA STUDIO | The Future of Content & Intelligence</title>
+    <title>Xorwia | AI Products, Assistants &amp; Creative Tools — Xorwia Studio</title>
     <script>
         // Dynamic environment detection for the browser
         if (window.location.hostname.includes('blue')) {
             document.title += ' (STAGING)';
         }
     </script>
-    <meta name="description" content="Xorwia Studio — AI-powered content creation engine. CapCut Repurposer, Lectura live transcription, and TraceFix AI debugger.">
+    <meta name="description" content="Xorwia builds practical AI products and assistants — including Hayder for email and calendar control, plus Xorwia Studio creative tools: Lectura, TraceFix AI, and CapCut Repurposer.">
+    <meta name="robots" content="index, follow">
+    <link rel="canonical" href="https://xorwia.com/">
+
+    <!-- Open Graph -->
+    <meta property="og:type" content="website">
+    <meta property="og:site_name" content="Xorwia">
+    <meta property="og:locale" content="en_GB">
+    <meta property="og:title" content="Xorwia | AI Products, Assistants &amp; Creative Tools">
+    <meta property="og:description" content="Xorwia builds practical AI products — including Hayder AI assistant and Xorwia Studio creative tools: Lectura, TraceFix AI, and CapCut Repurposer.">
+    <meta property="og:url" content="https://xorwia.com/">
+
+    <!-- Twitter Card -->
+    <meta name="twitter:card" content="summary">
+    <meta name="twitter:title" content="Xorwia | AI Products, Assistants &amp; Creative Tools">
+    <meta name="twitter:description" content="Xorwia builds practical AI products — including Hayder AI assistant and Xorwia Studio creative tools: Lectura, TraceFix AI, and CapCut Repurposer.">
+
+    <!-- Structured Data (Organization & WebSite) -->
+    <script type="application/ld+json">
+    {
+      "@context": "https://schema.org",
+      "@graph": [
+        {
+          "@type": "Organization",
+          "@id": "https://xorwia.com/#organization",
+          "name": "Xorwia",
+          "alternateName": ["Xorwia Studio"],
+          "url": "https://xorwia.com/",
+          "description": "Xorwia builds practical AI products and assistants, including Hayder, alongside Xorwia Studio creative and developer tools: Lectura, TraceFix AI, and CapCut Repurposer.",
+          "subOrganization": {
+            "@type": "Organization",
+            "name": "Xorwia Studio",
+            "url": "https://xorwia.com/",
+            "description": "The creative and content tools division of Xorwia."
+          },
+          "contactPoint": {
+            "@type": "ContactPoint",
+            "email": "hayder@xorwia.com",
+            "contactType": "customer support"
+          }
+        },
+        {
+          "@type": "WebSite",
+          "@id": "https://xorwia.com/#website",
+          "name": "Xorwia",
+          "alternateName": "Xorwia Studio",
+          "url": "https://xorwia.com/",
+          "inLanguage": "en-GB",
+          "publisher": {
+            "@id": "https://xorwia.com/#organization"
+          }
+        }
+      ]
+    }
+    </script>
     <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;600;800&family=Inter:wght@400;600&display=swap" rel="stylesheet">
     
     <!-- Stripe JavaScript SDK -->
@@ -494,10 +548,10 @@
     <!-- Floating particles -->
     <div id="particles"></div>
 
-    <div class="studio-container">
-        <div class="logo">XORWIA STUDIO</div>
-        <p class="tagline">The ultimate content creation engine powered by agentic intelligence.</p>
-        <div class="ecosystem-badge">⚡ 4 AI TOOLS — 1 ECOSYSTEM</div>
+    <main class="studio-container">
+        <h1 class="logo">XORWIA</h1>
+        <p class="tagline">Practical AI products and assistants — home of <strong>Hayder</strong> and <strong>Xorwia Studio</strong> creative tools.</p>
+        <div class="ecosystem-badge">⚡ XORWIA ECOSYSTEM &middot; HAYDER + XORWIA STUDIO</div>
 
         <div class="app-grid">
             <!-- CapCut Repurposer -->
@@ -564,10 +618,17 @@
                 <a href="/hayder" class="learn-more">Discover Hayder →</a>
             </div>
         </div>
-    </div>
+    </main>
 
     <footer class="footer">
-        <p>© 2026 Xorwia Studio. All rights reserved. Built on AWS Lambda.</p>
+        <nav aria-label="Xorwia Products" style="margin-bottom: 0.75rem; display: flex; justify-content: center; gap: 1.25rem; flex-wrap: wrap;">
+            <a href="/hayder" style="color: var(--text-secondary); text-decoration: none;">Hayder</a>
+            <a href="/hayder/pricing" style="color: var(--text-secondary); text-decoration: none;">Hayder Pricing</a>
+            <a href="/lectura" style="color: var(--text-secondary); text-decoration: none;">Lectura</a>
+            <a href="/tracefix" style="color: var(--text-secondary); text-decoration: none;">TraceFix AI</a>
+            <a href="/repurposer" style="color: var(--text-secondary); text-decoration: none;">CapCut Repurposer</a>
+        </nav>
+        <p>© 2026 Xorwia. Xorwia Studio is the creative division of Xorwia. All rights reserved.</p>
     </footer>
 
     <!-- Payment Modal -->

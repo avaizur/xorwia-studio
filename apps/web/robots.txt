@@ -1,0 +1,13 @@
+User-agent: *
+Allow: /
+Disallow: /api/
+Disallow: /stripe/
+Disallow: /output/
+Disallow: /dashboard.html
+Disallow: /success.html
+Disallow: /hayder/voice
+Disallow: /hayder/billing/
+Disallow: /hayder/oauth/
+Disallow: /hayder/auth/
+
+Sitemap: https://xorwia.com/sitemap.xml

@@ -144,6 +144,59 @@ app.use((req, res, next) => {
     next();
 });
 
+// SEO: Canonical host enforcement (www -> apex) & staging noindex protection
+function extractRequestHostname(req) {
+    const rawHost = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim().toLowerCase();
+    return rawHost.replace(/:\d+$/, '');
+}
+
+function isStagingOrNonCanonicalHost(hostname) {
+    if (!hostname || hostname === 'xorwia.com' || hostname === 'www.xorwia.com') {
+        return false;
+    }
+    return (
+        hostname === 'blue.xorwia.com' ||
+        hostname.endsWith('.amazonaws.com') ||
+        hostname.startsWith('blue.') ||
+        hostname.startsWith('green.')
+    );
+}
+
+app.use((req, res, next) => {
+    const hostname = extractRequestHostname(req);
+    const isReadMethod = req.method === 'GET' || req.method === 'HEAD';
+    const reqPath = req.path || '/';
+    const isApiOrWebhook = reqPath.startsWith('/api/') || reqPath.startsWith('/stripe/');
+
+    if (isReadMethod && !isApiOrWebhook) {
+        if (hostname === 'www.xorwia.com') {
+            const rawTarget = req.originalUrl || req.url || '/';
+            const safePath = rawTarget.startsWith('/') && !rawTarget.startsWith('//') ? rawTarget : '/';
+            return res.redirect(301, `https://xorwia.com${safePath}`);
+        }
+        if (isStagingOrNonCanonicalHost(hostname)) {
+            res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+        }
+    }
+    return next();
+});
+
+// SEO Discovery Files (robots.txt & sitemap.xml)
+app.get('/robots.txt', (req, res) => {
+    res.type('text/plain; charset=utf-8');
+    const hostname = extractRequestHostname(req);
+    if (isStagingOrNonCanonicalHost(hostname)) {
+        res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+        return res.send('User-agent: *\nDisallow: /\n');
+    }
+    return res.sendFile(path.join(__dirname, 'web/robots.txt'));
+});
+
+app.get('/sitemap.xml', (req, res) => {
+    res.type('application/xml; charset=utf-8');
+    return res.sendFile(path.join(__dirname, 'web/sitemap.xml'));
+});
+
 // SEO Landing Page Routes
 app.get('/lectura', (req, res) => res.sendFile(path.join(__dirname, 'web/lectura.html')));
 app.get('/tracefix', (req, res) => res.sendFile(path.join(__dirname, 'web/tracefix.html')));
