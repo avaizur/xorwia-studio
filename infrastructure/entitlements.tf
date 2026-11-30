@@ -48,7 +48,7 @@ resource "aws_iam_role_policy" "xorwia_entitlements_dynamodb" {
           "dynamodb:PutItem",
           "dynamodb:UpdateItem"
         ]
-        Resource = aws_dynamodb_table.xorwia_entitlements.arn
+        Resource = "arn:aws:dynamodb:eu-west-2:659705192571:table/xorwia_entitlements"
       }
     ]
   })
